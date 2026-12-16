@@ -1,0 +1,552 @@
+<!DOCTYPE html> <!-- Tells the browser this is a modern HTML page -->
+<html lang="en"> <!-- Opens the page; the language is English -->
+<head> <!-- Information about the page; most of it is not shown on screen -->
+  <meta charset="utf-8"> <!-- Makes special characters like é and © display correctly -->
+  <meta name="viewport" content="width=device-width, initial-scale=1"> <!-- Makes the page fit a phone screen -->
+  <title>Student Solidarity Map</title> <!-- The text shown on the browser tab -->
+  <link rel="stylesheet" href="lib/leaflet/leaflet.css"> <!-- Leaflet's styling -->
+  <link rel="stylesheet" href="lib/fonts/fonts.css">
+  <style> /* Rules for how things look */
+
+    /* ---------- OUR COLOURS: change a colour here and it changes everywhere ---------- */
+    :root {
+      --cream: #F9F7EA;      /* map background */
+      --yellow: #EBC767;     /* buildings and dots */
+      --blue: #183769;       /* lines and text */
+      --moss: #9DBA8A;       /* parks, icon circle */
+      --powder: #F0CFC6;     /* soft accents */
+      --raspberry: #D9707E;  /* strong accents */
+      --white: #FFFDF8;      /* warm white of the balloon */
+    }
+
+    html, body { height: 100%; margin: 0; } /* Page fills the whole window */
+    #map { height: 100%; background: var(--cream); } /* The map box needs a height */
+
+    #coords { position: absolute; z-index: 1000; left: 10px; bottom: 24px; /* Coordinate box, bottom-left */
+              background: var(--white); color: var(--blue); padding: 6px 10px; font: 14px sans-serif; border-radius: 6px; }
+
+    .leaflet-marker-icon { cursor: pointer; transition: filter .2s, width .25s, height .25s, margin .25s; } /* Smooth growing of drawings */
+    .leaflet-marker-icon:hover { filter: drop-shadow(0 0 8px rgba(24,55,105,.55)); } /* Blue glow on hover */
+
+    /* ---------- THE BALLOON ---------- */
+    .solidarity .leaflet-popup-content-wrapper { background: var(--white); color: #2c3e6b; box-shadow: none; padding: 0;
+      border: 1.5px solid #2c3e6b; border-radius: 17px 23px 17px 21px / 21px 14px 18px 17px; } /* Uneven corners = hand-drawn look */
+    .solidarity .leaflet-popup-content { width: 300px !important; max-width: calc(100vw - 30px); margin: 0;
+      padding: 18px 14px 18px 16px; box-sizing: border-box; font: 13px/18px 'Open Sans', sans-serif;
+      max-height: calc(100vh - 90px); overflow-y: auto; border-radius: 17px 21px; }
+    .solidarity h2 { margin: 0 30px 6px 0; font-size: 18px; line-height: 23px; font-weight: 700; }
+    .solidarity .address { display: flex; align-items: center; gap: 5px; margin: 0 0 9px 1px; }
+    .solidarity .address svg { flex: 0 0 auto; }
+    .solidarity .address a { color: #2c3e6b; font-style: italic; text-decoration: underline; }
+    .solidarity .leaflet-popup-content p { margin: 0; max-height: 108px; overflow-y: auto; padding-right: 6px;
+      scrollbar-width: thin; scrollbar-color: #8b8b8b transparent; } /* 6 lines, longer texts scroll */
+    .solidarity .icons { display: flex; flex-wrap: wrap; row-gap: 3px; margin: 12px 0 0 -4px; }
+    .solidarity .icons img { width: 40px; height: 38px; }
+    .solidarity a.more { display: inline-block; margin-top: 13px; padding: 0 9px; height: 28px; line-height: 25px;
+      box-sizing: border-box; border: 1.5px solid #2c3e6b; border-radius: 14px; color: #2c3e6b; font-size: 14px; text-decoration: none; }
+    .solidarity a.more:hover { background: #2c3e6b; color: var(--white); }
+    .solidarity a.leaflet-popup-close-button { top: 12px; right: 12px; width: 20px; height: 20px;
+      font: 700 24px/19px 'Open Sans', sans-serif; color: #2c3e6b; }
+    .solidarity .leaflet-popup-tip-container { margin-top: -1.5px; }
+    .solidarity .leaflet-popup-tip { background: var(--white); box-shadow: none; border: 1.5px solid #2c3e6b; }
+    @media (max-width: 430px) { .leaflet-control-zoom { display: none; } } /* Phones pinch to zoom; keeps titles visible */
+  </style>
+</head>
+<body>
+  <div id="map"></div> <!-- Leaflet draws the map inside this box -->
+  <div id="coords">Click the map to copy coordinates</div>
+
+  <script src="lib/leaflet/leaflet.js"></script> <!-- Leaflet itself; must come first -->
+  <script src="lib/xlsx.full.min.js"></script> <!-- Reads the Excel file -->
+  <script src="places-data.js"></script> <!-- Backup copy of the Excel -->
+  <script>
+
+    // ------------------------------------------------------------------
+    // 1. THE MAP + BASE MAP
+    // ------------------------------------------------------------------
+    const bounds = L.latLngBounds( // The area visitors can see
+      [51.00, 3.62],   // South-west corner
+      [51.10, 3.82]    // North-east corner
+    );
+
+    const map = L.map('map', {
+      minZoom: 12,
+      maxZoom: 17,
+      maxBounds: bounds,
+      maxBoundsViscosity: 0.8
+    }).setView([51.056, 3.713], 14); // Start position and zoom
+
+    L.tileLayer('tiles/{z}/{x}/{y}.png', { // Your QGIS tiles
+      minZoom: 12,
+      maxZoom: 17,
+      bounds: bounds,
+      attribution: '© OpenStreetMap contributors'
+    }).addTo(map);
+
+    // ------------------------------------------------------------------
+    // 2. THE LIST OF PLACES (from Places.xlsx)
+    //    description = leave '' for now; the balloon keeps room for it
+    //    image       = the drawing; as long as the file is not in the folder, the place shows a yellow dot
+    //    maps        = Google Maps link, opened by clicking the address
+    //    width       = width of the drawing in pixels at zoom 17
+    //    icon        = optional: path to the round icon, e.g. 'icons/food.png'
+    // ------------------------------------------------------------------
+    const places = [
+
+      { name: 'Pierkespark', address: 'Haspelstraat 29',
+        description: '',
+        image: 'buildings/pierkespark.png',
+        maps: 'https://www.google.com/maps/place/Pierkespark/@51.0591639,3.7003319,17.32z/data=!4m6!3m5!1s0x47c3710d4eeaaaab:0x41027fc2fee80e75!8m2!3d51.0586472!4d3.7019191!16s%2Fg%2F11xzhw_y68',
+        lat: 51.058644, lng: 3.701907, width: 155 },
+
+      { name: 'De Meubelfabriek', address: 'Meibloemstraat 18',
+        description: '',
+        image: 'buildings/meubelfabriek.png',
+        maps: 'https://www.google.com/maps/place/De+Meubelfabriek/@51.0587336,3.6990359,20.69z/data=!4m6!3m5!1s0x47c37100163d6687:0x18b5efabca0afdf5!8m2!3d51.0588874!4d3.6993675!16s%2Fg%2F11hm8twhpr',
+        lat: 51.058736, lng: 3.699142, width: 165 },
+
+      { name: 'Akker en Ambacht', address: 'Meibloemstraat 86',
+        description: '',
+        image: 'buildings/akker_en_ambacht.png',
+        maps: 'https://www.google.com/maps/place/Akker+en+ambacht/@51.0596923,3.696246,21z/data=!4m6!3m5!1s0x47c3710b678740f1:0x3050e38d6bc39f8d!8m2!3d51.0597527!4d3.6964347!16s%2Fg%2F11cs5vlj0m',
+        lat: 51.059711, lng: 3.696355, width: 140 },
+
+      { name: 'Karoot', address: 'Phoenixstraat 77',
+        description: '',
+        image: 'buildings/karoot.png',
+        maps: 'https://www.google.com/maps/place/Karoot%F0%9F%8C%B1/@51.0581784,3.7052294,21z/data=!4m6!3m5!1s0x47c371cd2b5889a1:0xe6131adf94395fd!8m2!3d51.0582003!4d3.7053942!16s%2Fg%2F11sx5kbfwc',
+        lat: 51.058178, lng: 3.705374, width: 120 },
+
+      { name: 'Eetcafé Toreke', address: 'Vlotstraat 22',
+        description: '',
+        image: 'buildings/eetcafe_toreke.png',
+        maps: 'https://www.google.com/maps/place/Eetcaf%C3%A9+Toreke/@51.0633666,3.7114269,19.53z/data=!4m6!3m5!1s0x47c3711698cf3b05:0x50c0f3c3854ece42!8m2!3d51.0633909!4d3.7117981!16s%2Fg%2F1pp2x5m9m',
+        lat: 51.063385, lng: 3.711787, width: 120 },
+
+      { name: 'Boerenhof Rabot', address: 'Victor Frisstraat',
+        description: '',
+        image: 'buildings/boerenhof_rabot.png',
+        maps: 'https://www.google.com/maps/place/Boerenhof/@51.0638854,3.7074036,17z/data=!3m1!4b1!4m6!3m5!1s0x47c37113d90a0e69:0x5a69ea27defa0fc1!8m2!3d51.0638854!4d3.7074036!16s%2Fg%2F11b7k0v1p0',
+        lat: 51.063878, lng: 3.707397, width: 90 },
+
+      { name: 'Het Restaurant Parnassus', address: 'Oude Houtlei 122',
+        description: '',
+        image: 'buildings/het_restaurant_parnassus.png',
+        maps: 'https://www.google.com/maps/place/Het+Restaurant+Parnassus+-+Ateljee+vzw/@51.0513802,3.7169682,17z/data=!3m1!4b1!4m6!3m5!1s0x47c37142361f42bb:0x7b442109e426bf5!8m2!3d51.0513802!4d3.7169682!16s%2Fg%2F1v3dr8sz',
+        lat: 51.051200, lng: 3.716240, width: 165 },
+
+      { name: 'Sint-Jozefkerk (OCUP vzw)', address: 'Bij Sint-Jozef 32',
+        description: '',
+        image: 'buildings/sint_jozefkerk.png',
+        maps: 'https://www.google.com/maps/place/Sint-Jozef%E2%9B%AA/@51.0628464,3.709942,19.31z/data=!4m15!1m8!3m7!1s0x47c371140376d23f:0xfb77f934d091786!2sBij+Sint-Jozef+32,+9000+Gent!3b1!8m2!3d51.0629244!4d3.7103801!16s%2Fg%2F11vlvw_j8d!3m5!1s0x47c371761dcc338d:0x1d8bfb2711a294a8!8m2!3d51.062953!4d3.7106397!16s%2Fg%2F122p2_zr',
+        lat: 51.062944, lng: 3.710640, width: 200 },
+
+      { name: 'Sint-Lucas Abdij Hoogstraat', address: 'Hoogstraat 51',
+        description: '',
+        image: 'buildings/hoogstraat_Campus.png',
+        maps: 'https://www.google.com/maps/place/KU+Leuven+Faculteit+Architectuur,+Campus+Sint-Lucas+Gent/@51.0548557,3.7105251,17z/data=!3m2!4b1!5s0x47c3716a5c64baff:0xb26070a2686746d7!4m6!3m5!1s0x47c3716a5c412acb:0xed25843da8b68ce8!8m2!3d51.0548524!4d3.7131!16s%2Fg%2F1tj1r6_m',
+        lat: 51.054845, lng: 3.713092, width: 260 },
+
+      { name: 'Sint-Lucas Leiekaai', address: 'Leiekaai 18',
+        description: '',
+        image: 'buildings/leiekaai_campus.png',
+        maps: 'https://www.google.com/maps/place/LUCA+School+of+Arts+Campus+Gent/@51.0568871,3.7050977,19.18z/data=!4m6!3m5!1s0x47c3714dd628a727:0xba3c8c715370f3dc!8m2!3d51.0570941!4d3.7056188!16s%2Fg%2F11vf8m4gx0',
+        lat: 51.057091, lng: 3.705604, width: 230 },
+
+      { name: 'Luca School of Arts, Alexianenplein', address: 'Alexianenplein 1',
+        description: '',
+        image: 'buildings/alexianenplein_campus.png',
+        maps: 'https://www.google.com/maps/place/Campus+Sint-Lucas+Gent+(KU+Leuven+en+LUCA+School+of+Arts)/@51.051784,3.7166002,18.19z/data=!4m6!3m5!1s0x47c3714187588f87:0x9e0bbbf7bfcc316a!8m2!3d51.051855!4d3.717477!16s%2Fg%2F1221x_mt',
+        lat: 51.051661, lng: 3.717555, width: 120 },
+
+      { name: 'Sint-Lucas Sint-Niklaasstraat', address: 'Sint-Niklaasstraat 27',
+        description: '',
+        image: 'buildings/sintniklaasstraat.png',
+        maps: 'https://www.google.com/maps/place/KU+Leuven+Faculty+of+Architecture+Campus+Sint-Lucas/@51.0527857,3.7228144,19.86z/data=!4m6!3m5!1s0x47c3714691d415c7:0x939623db6af0377f!8m2!3d51.0529281!4d3.7231586!16s%2Fg%2F11cs2hb6dj',
+        lat: 51.052919, lng: 3.723241, width: 120 },
+
+      { name: 'Campus Rabot, Technologiecampus', address: 'Gebroeders de Smetstraat 1',
+        description: '',
+        image: 'buildings/technologie_campus.png',
+        maps: 'https://www.google.com/maps/place/KU+Leuven+-+Gent,+Campus+Bargiekaai/@51.0580961,3.702378,15.88z/data=!4m14!1m7!3m6!1s0x47c3710281d9c345:0xc50bd6d3515ba4db!2sOdisee+Technologiecampus+Gent!8m2!3d51.0602326!4d3.7098937!16s%2Fg%2F11htp9396b!3m5!1s0x47c37118a6f94df9:0x57591c58f1d2cf56!8m2!3d51.0600805!4d3.7083844!16s%2Fg%2F11pd347yy8',
+        lat: 51.060200, lng: 3.708836, width: 290 },
+
+      { name: 'Kringwinkel', address: 'Haspelstraat 49',
+        description: '',
+        image: 'buildings/kringwinkel.png',
+        maps: 'https://www.google.com/maps/place/Kringwinkel+Gent+Brugse+Poort/@51.0586356,3.7000325,17z/data=!4m6!3m5!1s0x47c3710d51358ff3:0xe1f2bba59f27c2f9!8m2!3d51.0586828!4d3.7021032!16s%2Fg%2F1v16pg9l',
+        lat: 51.058850, lng: 3.702158, width: 120 },
+
+      { name: 'Trafiek vzw', address: 'Haspelstraat 37/A',
+        description: '',
+        image: 'buildings/trafiek.png',
+        maps: 'https://www.google.com/maps/place/Trafiek+vzw/@51.0584269,3.701266,18.88z/data=!4m14!1m7!3m6!1s0x47c3710d51358ff3:0xe1f2bba59f27c2f9!2sKringwinkel+Gent+Brugse+Poort!8m2!3d51.0586828!4d3.7021032!16s%2Fg%2F1v16pg9l!3m5!1s0x47c3710d5161cd21:0x6b90331cd1752b1a!8m2!3d51.0585737!4d3.7016493!16s%2Fg%2F1pxwgx_l4',
+        lat: 51.058542, lng: 3.701690, width: 120 },
+
+      { name: 'Buurtwerk Rabot', address: 'Jozef II-straat 104-106',
+        description: '',
+        image: 'buildings/buurtwerk_rabot.png',
+        maps: 'https://www.google.com/maps/place/Buurtcentrum+Rabot+-+Blaisantvest/@51.0632249,3.7122794,19.03z/data=!4m6!3m5!1s0x47c37116809e334d:0xb22a7de5ca34baad!8m2!3d51.0633058!4d3.7129573!16s%2Fg%2F124ylp4k6',
+        lat: 51.063343, lng: 3.712983, width: 120 },
+
+      { name: 'Bar Edward', address: 'Speldenstraat 1',
+        description: '',
+        image: 'buildings/bar_edward.png',
+        maps: 'https://www.google.com/maps/place/Bar+Edward/@51.0586103,3.7259284,20.68z/data=!4m6!3m5!1s0x47c371c4e60e5d63:0x1a843497854eca6!8m2!3d51.0585855!4d3.7261284!16s%2Fg%2F11kb12z9c_',
+        lat: 51.058598, lng: 3.726044, width: 120 },
+
+      { name: 'Rabotpark', address: 'Opgeëistenlaan 455',
+        description: '',
+        image: 'buildings/rabotpark.png',
+        maps: 'https://www.google.com/maps/place/Opge%C3%ABistenlaan+455,+9000+Gent/@51.0627548,3.7123519,16.48z/data=!4m6!3m5!1s0x47c3711604fb24ab:0x8dd90211be38fa68!8m2!3d51.0638389!4d3.7159213!16s%2Fg%2F11bvtczjbr',
+        lat: 51.063833, lng: 3.715945, width: 120 },
+
+      { name: 'Tondelierpark', address: 'Tondelierlaan',
+        description: '',
+        image: 'buildings/tondelierpark.png',
+        maps: 'https://www.google.com/maps/place/Tondelierpark/@51.0644981,3.7125779,17.68z/data=!4m6!3m5!1s0x47c371fb71e34c19:0x972b00e59d41a894!8m2!3d51.0648931!4d3.7138898!16s%2Fg%2F11fk3mscsp',
+        lat: 51.064963, lng: 3.714108, width: 120 },
+
+      { name: 'Giftshop', address: 'Hoogpoort 37',
+        description: '',
+        image: 'buildings/giftshop.png',
+        maps: 'https://www.google.com/maps/place/GIFTSHOP/@51.0553678,3.724483,17z/data=!3m1!4b1!4m6!3m5!1s0x47c3711777a5f98d:0x1e449871098d91d!8m2!3d51.0553678!4d3.724483!16s%2Fg%2F11ld8pg14f',
+        lat: 51.055420, lng: 3.724518, width: 120 },
+
+      { name: 'Hartetroef', address: 'Heilig-Hartplein',
+        description: '',
+        image: 'buildings/hartetroef.png',
+        maps: 'https://www.google.com/maps/place/Hartetroef+(Heilig+Hartkerk+-+buurtontmoetingsplek)/@51.0539929,3.7480173,17z/data=!4m6!3m5!1s0x47c377aec8e7ef3b:0xdf9ba07fd54cd7c1!8m2!3d51.0540064!4d3.7495086!16s%2Fg%2F11h_tcfshx',
+        lat: 51.054038, lng: 3.749678, width: 120 },
+
+      { name: 'BROEI', address: 'Nieuwland 69',
+        description: '',
+        image: 'buildings/broei.png',
+        maps: 'https://www.google.com/maps/place/BROEI/@51.0626975,3.7304084,17z/data=!3m1!4b1!4m6!3m5!1s0x47c3714f4aafffff:0x3b295ec9595579f4!8m2!3d51.0626975!4d3.7304084!16s%2Fg%2F11fsmvqlp4',
+        lat: 51.062774, lng: 3.730258, width: 120 },
+
+      { name: 'Ensemble vzw', address: 'Paul Bergmansdreef 2, Citadelpark',
+        description: '',
+        image: 'buildings/ensemble.png',
+        maps: 'https://www.google.com/maps/place/VZW+Ensemble/@51.0361367,3.7200908,19.87z/data=!4m6!3m5!1s0x47c3733a3165c915:0xffe9365442f34887!8m2!3d51.036168!4d3.7203544!16s%2Fg%2F11llyjt27_',
+        lat: 51.036151, lng: 3.720354, width: 120 },
+
+      { name: 'Bakboort (Oort)', address: 'Tolhuiskaai 8',
+        description: '',
+        image: 'buildings/bakboort.png',
+        maps: 'https://www.google.com/maps/place/Tolhuiskaai+8,+9000+Gent/@51.0695062,3.7275592,19.1z/data=!4m6!3m5!1s0x47c371256ce0c49f:0x9509a158ce7e527!8m2!3d51.0696495!4d3.727884!16s%2Fg%2F11v3pzsjnw',
+        lat: 51.069632, lng: 3.728042, width: 120 },
+
+      { name: 'Corridor', address: 'Driebeekstraat',
+        description: '',
+        image: 'buildings/corridor.png',
+        maps: 'https://www.google.com/maps/place/Corridor/@51.03836,3.7689284,19.2z/data=!4m6!3m5!1s0x47c3779c58efe851:0x829b80edadec92f7!8m2!3d51.0384853!4d3.7692503!16s%2Fg%2F11lp80bt5n',
+        lat: 51.037648, lng: 3.766210, width: 120 },
+
+      { name: 'ARCA Theater (BRODER)', address: 'Sint-Widostraat 4',
+        description: '',
+        image: 'buildings/arca_theater.png',
+        maps: 'https://www.google.com/maps/place/Arca+Theater/@51.0574913,3.7194835,20z/data=!4m14!1m7!3m6!1s0x47c371409c38f14d:0x66795435f9be029c!2sArca+Theater!8m2!3d51.0574181!4d3.71976!16s%2Fg%2F11b6gd8r90!3m5!1s0x47c371409c38f14d:0x66795435f9be029c!8m2!3d51.0574181!4d3.71976!16s%2Fg%2F11b6gd8r90',
+        lat: 51.057441, lng: 3.719743, width: 120 },
+
+      { name: 'De Koer', address: 'Meibloemstraat 86',
+        description: '',
+        image: 'buildings/de_koer.png',
+        maps: 'https://maps.app.goo.gl/WiPhCefZF9hBtb7P8',
+        lat: 51.059742, lng: 3.696535, width: 120 },
+
+      { name: 'Woest', address: 'Drongensesteenweg 41',
+        description: '',
+        image: 'buildings/woest.png',
+        maps: 'https://maps.app.goo.gl/hkaL42VXDguyUeucA',
+        lat: 51.056931, lng: 3.700573, width: 120 },
+
+      { name: 'Library De Krook', address: 'Platteberg 11',
+        description: '',
+        image: 'buildings/de_krook.png',
+        maps: 'https://maps.app.goo.gl/dDwtypZvzW7RqBsX9',
+        lat: 51.048739, lng: 3.728763, width: 120 },
+
+      { name: 'OverKop Gent', address: 'Prinsenhof 56',
+        description: '',
+        image: 'buildings/overkop.png',
+        maps: 'https://maps.app.goo.gl/mZcw23u6rgMTKJEHA',
+        lat: 51.059444, lng: 3.715893, width: 120 },
+
+      { name: 'Café Congé', address: 'Fonteineplein 22',
+        description: '',
+        image: 'buildings/cafe_conge.png',
+        maps: 'https://maps.app.goo.gl/9JUonJqXoyoJBQJV6',
+        lat: 51.062018, lng: 3.696573, width: 120 },
+
+      { name: 'Come Back Café', address: 'Emilius Seghersplein 15',
+        description: '',
+        image: 'buildings/come_back_cafe.png',
+        maps: 'https://maps.app.goo.gl/L1WJDXZVZqbuSCtF7',
+        lat: 51.059762, lng: 3.703973, width: 120 },
+
+      { name: 'Morgen Bakkerij', address: 'Bevrijdingslaan 159',
+        description: '',
+        image: 'buildings/morgen_bakkerij.png',
+        maps: 'https://maps.app.goo.gl/yWhLHxGqrgzMnf157',
+        lat: 51.062959, lng: 3.697804, width: 120 },
+
+      { name: 'Museum Dr Guislain', address: 'Jozef Guislainstraat 43B',
+        description: '',
+        image: 'buildings/museum_dr_guislain.png',
+        maps: 'https://maps.app.goo.gl/dcFbo1SBdeGUdXKWA',
+        lat: 51.067554, lng: 3.704174, width: 120 },
+
+      { name: 'Sphinx cinema & café', address: 'Sint-Michielshelling 3',
+        description: '',
+        image: 'buildings/sphinx_cinema.png',
+        maps: 'https://maps.app.goo.gl/QXeyVwPtQ4cJ4ZTJ8',
+        lat: 51.053775, lng: 3.721419, width: 120 },
+
+      { name: 'Ludo Cafe', address: 'Meerseniersstraat 16',
+        description: '',
+        image: 'buildings/ludo_cafe.png',
+        maps: 'https://maps.app.goo.gl/4JnfidwLkL3nfAGM8',
+        lat: 51.057569, lng: 3.724505, width: 120 },
+
+      { name: 'Rhino Boulder Gym', address: 'Kaarderijstraat 69',
+        description: '',
+        image: 'buildings/rhino_boulder_gym.png',
+        maps: 'https://maps.app.goo.gl/jyAwHM7vo9ULYMzJ8',
+        lat: 51.054910, lng: 3.699317, width: 120 },
+
+      { name: 'Circuskerk', address: 'Oud-Strijderslaan 1',
+        description: '',
+        image: 'buildings/circuskerk.png',
+        maps: 'https://maps.app.goo.gl/9z38aiAxaUa79FA99',
+        lat: 51.052520, lng: 3.693943, width: 120 },
+
+      { name: 'Studio Skoop', address: 'Sint-Annaplein 63',
+        description: '',
+        image: 'buildings/studio_skoop.png',
+        maps: 'https://maps.app.goo.gl/wh4nCprtmPWhafMZ9',
+        lat: 51.048795, lng: 3.733798, width: 120 },
+
+      { name: 'Buurtwerk Brugse Poort', address: 'Kokerstraat 36',
+        description: '',
+        image: 'buildings/buurtwerk_brugse_poort.png',
+        maps: 'https://maps.app.goo.gl/htPXCbPayYNk9ZsB6',
+        lat: 51.057875, lng: 3.699271, width: 120 },
+
+      { name: 'Zaal Ooievaar', address: 'Kokerstraat 36',
+        description: '',
+        image: 'buildings/zaal_ooievaar.png',
+        maps: 'https://maps.app.goo.gl/nyzeKgV8kHjisTsQ9',
+        lat: 51.057631, lng: 3.699072, width: 120 },
+
+      { name: 'Hotel Columbo', address: 'Fonteineplein 43',
+        description: '',
+        image: 'buildings/hotel_columbo.png',
+        maps: 'https://maps.app.goo.gl/ubSPHoWmCT5C9V9X8',
+        lat: 51.062246, lng: 3.696134, width: 120 },
+
+      { name: 'De Redding', address: 'Phoenixstraat 2',
+        description: '',
+        image: 'buildings/de_redding.png',
+        maps: 'https://maps.app.goo.gl/iXyJnq9Vf4peHnmr5',
+        lat: 51.057921, lng: 3.706717, width: 120 },
+
+      { name: 'Phoenixstraat - Seghersplein - Bevrijdingslaan', address: 'Phoenixstraat, Seghersplein & Bevrijdingslaan',
+        description: '',
+        image: 'buildings/bevrijdingslaan_geel.png', street: true,
+        maps: 'https://maps.app.goo.gl/DUcHphu94Lo5CfRV6',
+        lat: 51.057779, lng: 3.706940, width: 600 },
+
+      // The arrow sign of the shopping street: a normal drawing, so you can move it in the editor
+      { name: 'Pijl winkelstraat', title: 'Phoenixstraat - Seghersplein - Bevrijdingslaan',
+        address: 'Phoenixstraat, Seghersplein & Bevrijdingslaan', description: '',
+        image: 'buildings/phoenixstraat_pijl3_geel.png',
+        maps: 'https://maps.app.goo.gl/DUcHphu94Lo5CfRV6',
+        lat: 51.06152, lng: 3.70045, width: 110, anchorX: 0.515, anchorY: 0.99 }
+    ];
+
+    // ------------------------------------------------------------------
+    // 2b. PLACES.XLSX IS THE MASTER
+    //     Texts, addresses, links, icons and coordinates come from Places.xlsx.
+    //     The list above only holds the drawings and their size.
+    //     New place = new row in Excel + drawing in the folder "buildings"
+    //     + the file name of that drawing in the column "Drawing file".
+    // ------------------------------------------------------------------
+    function readExcel() {
+      const req = new XMLHttpRequest();
+      req.open('GET', 'Places.xlsx?v=' + Date.now(), false); // wait for the file before drawing the map
+      req.overrideMimeType('text/plain; charset=x-user-defined');
+      req.send();
+      if (req.status !== 200) throw new Error('Places.xlsx not found');
+      const bytes = Uint8Array.from(req.responseText, c => c.charCodeAt(0) & 255);
+      const book = XLSX.read(bytes, { type: 'array' });
+      const sheet = book.Sheets[book.SheetNames[0]];
+      const range = XLSX.utils.decode_range(sheet['!ref']);
+      const cell = (r, c) => sheet[XLSX.utils.encode_cell({ r: r, c: c })];
+      const text = (r, c) => String((cell(r, c) || {}).v ?? '').trim();
+      const link = (r, c) => { const x = cell(r, c) || {};
+        const url = x.l ? x.l.Target : text(r, c); return /^https?:\/\//.test(url) ? url : ''; };
+      let head = -1; const col = {};
+      for (let r = range.s.r; r <= range.e.r && head < 0; r++) if (text(r, 0) === 'Name') head = r;
+      for (let c = range.s.c; c <= range.e.c; c++) col[text(head, c).split(' ')[0].toLowerCase() + (/file/i.test(text(head, c)) ? 'file' : '')] = c;
+      const rows = [];
+      for (let r = head + 1; r <= range.e.r; r++) {
+        const name = text(r, col.name), at = text(r, col.coordinates).split(',').map(parseFloat);
+        if (!name || !isFinite(at[0]) || !isFinite(at[1])) continue;
+        rows.push({ name: name, icons: text(r, col.icons), description: text(r, col.description),
+          address: text(r, col.address), maps: link(r, col.maps), website: link(r, col.website),
+          drawing: text(r, col.drawingfile), lat: at[0], lng: at[1] });
+      }
+      if (!rows.length) throw new Error('No places found in Places.xlsx');
+      return rows;
+    }
+
+    (function useExcel() {
+      let rows;
+      try { rows = readExcel(); }
+      catch (e) { console.warn('Using the backup copy:', e.message); rows = PLACES_SNAPSHOT; }
+      // "A - B - C" and "C - B - A" count as the same name
+      const key = n => n.toLowerCase().split(' - ').map(s => s.trim()).sort().join('|');
+      const known = new Map(places.filter(p => p.name !== 'Pijl winkelstraat').map(p => [key(p.name), p]));
+      const arrow = places.find(p => p.name === 'Pijl winkelstraat');
+      const list = rows.map(row => {
+        const p = known.get(key(row.name)) || { name: row.name, image: '', width: 100 };
+        const info = { address: row.address, description: row.description, maps: row.maps,
+                       website: row.website, icons: row.icons };
+        Object.assign(p, info, { title: row.name, lat: row.lat, lng: row.lng });
+        if (row.drawing && !p.street) p.image = 'buildings/' + row.drawing;
+        if (p.street && arrow) Object.assign(arrow, info, { title: row.name });
+        return p;
+      });
+      if (arrow && list.some(p => p.street)) list.push(arrow);
+      places.splice(0, places.length, ...list);
+    })();
+
+    // ------------------------------------------------------------------
+    // 3. THE BALLOON: name, address, description, icons, button
+    // ------------------------------------------------------------------
+    // Icons always appear in this order: food, good to know, activities, shop, solidarity
+    const ICONS = [ // word in the Excel column "icons" -> file in icons_updated, label
+      ['coffee', '1_eat_drink/Icons_Map_coffee', 'Coffee'],
+      ['drinks', '1_eat_drink/Icons_Map_drinks', 'Drinks'],
+      ['food', '1_eat_drink/Icons_Map_eat', 'Food'],
+      ['halal', '4_good_to_know/Icons_Map_Halal', 'Halal'],
+      ['vegan', '4_good_to_know/Icons_Map_Vegan', 'Vegan'],
+      ['veggie', '4_good_to_know/Icons_Map_Veggie', 'Veggie'],
+      ['park', '2_activity/Icons_Map_Park', 'Park'],
+      ['sport', '2_activity/Icons_Map_Sport', 'Sport'],
+      ['night out', '2_activity/Icons_Map_Nightout', 'Night out'],
+      ['art', '2_activity/Icons_Map_Art', 'Arts & music'],
+      ['volunteer', '2_activity/Icons_Map_Volunteer', 'Volunteer'],
+      ['study', '2_activity/Icons_Map_Study', 'Study'],
+      ['groceries', '3_shop/Icons_Map_Groceries', 'Groceries'],
+      ['shopping', '3_shop/Icons_Map_Shop', 'Shopping'],
+      ['solidarity', '5_solidarity/Icons_Map_Solidarity', 'Solidarity'],
+      ['hartelijke plek', '5_solidarity/Icons_Map_Hartelijke_Plekken', 'Hartelijke plek']
+    ];
+
+    if (document.fonts) { document.fonts.load("16px 'Open Sans'"); document.fonts.load("italic 16px 'Open Sans'"); } // load the font before the first pop-up opens
+
+    const PIN = '<svg width="11" height="17" viewBox="0 0 11 17" fill="none" stroke="#2c3e6b" stroke-width="1"><path d="M5.5 16C3 11 .8 8.5 .8 5.5a4.7 4.7 0 0 1 9.4 0C10.2 8.5 8 11 5.5 16z"/><circle cx="5.5" cy="5.5" r="1.9"/></svg>';
+
+    function esc(text) { // Safety: text can never be read as code
+      return String(text ?? '').replace(/[&<>"']/g,
+        c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    function popupHtml(p) { // Builds the balloon for one place "p"
+      const words = String(p.icons || '').toLowerCase().split(',').map(w => w.trim()
+        .replace(/^hartel+ijke plek$/, 'hartelijke plek').replace(/^solidarity place$/, 'solidarity'));
+      const icons = ICONS.filter(i => words.includes(i[0])).map(i =>
+        '<img src="icons_updated/' + i[1] + '.png" alt="' + esc(i[2]) + '" title="' + esc(i[2]) + '">').join('');
+      const mapsUrl = p.maps || ('https://www.google.com/maps/search/?api=1&query=' + p.lat + ',' + p.lng);
+
+      return '<h2>' + esc(p.title || p.name) + '</h2>' +
+        '<div class="address">' + PIN + '<a href="' + esc(mapsUrl) + '" target="_blank" rel="noopener" title="Open in Google Maps">' + esc(p.address) + '</a></div>' +
+        '<p>' + esc(p.description) + '</p>' +
+        (icons ? '<div class="icons">' + icons + '</div>' : '') +
+        (p.website ? '<a class="more" href="' + esc(p.website) + '" target="_blank" rel="noopener">Discover more</a>' : '');
+    }
+
+    const POPUP_OPTIONS = { maxWidth: 320, className: 'solidarity', autoPanPadding: [10, 10] };
+
+    // ------------------------------------------------------------------
+    // 4. PUT THE PLACES ON THE MAP
+    //    Drawing found -> the drawing. No drawing file (yet) -> yellow dot.
+    // ------------------------------------------------------------------
+    const MIN_ZOOM = 12;
+    const MAX_ZOOM = 17;
+    const SCALE_AT_MIN_ZOOM = 0.12; // Size of drawings when zoomed out (12%)
+    const GROWTH_CURVE = 2.5; // Higher = drawings stay small longer
+
+    function drawingScale(zoom) {
+      const t = (zoom - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM); // 0 = zoomed out, 1 = zoomed in
+      return SCALE_AT_MIN_ZOOM + (1 - SCALE_AT_MIN_ZOOM) * Math.pow(t, GROWTH_CURVE);
+    }
+
+    map.createPane('dotsPane'); // Extra layer so dots are never hidden behind a drawing
+    map.getPane('dotsPane').style.zIndex = 650;
+
+    function makeDot(p) {
+      return L.circleMarker([p.lat, p.lng], {
+        pane: 'dotsPane',
+        radius: 7, color: '#183769', weight: 2,
+        fillColor: '#EBC767', fillOpacity: 1
+      }).bindPopup(popupHtml(p), POPUP_OPTIONS);
+    }
+
+    function drawingIcon(item) {
+      const w = Math.round(item.place.width * drawingScale(map.getZoom()));
+      const h = Math.round(w * item.aspect); // Keeps the shape, never stretched
+      return L.icon({
+        iconUrl: item.place.image,
+        iconSize: [w, h],
+        iconAnchor: [w / 2, h * 0.8], // The coordinate sits 80% down the drawing
+        popupAnchor: [0, -h * 0.8] // Balloon opens at the top of the drawing
+      });
+    }
+
+    const drawn = []; // Remembers all drawings, to resize them when zooming
+
+    places.forEach(p => {
+      const img = new Image(); // Load the drawing first to know its shape
+      img.onload = () => {
+        const item = { place: p, aspect: img.naturalHeight / img.naturalWidth };
+        const isStreet = p.street === true; // The street drawing is glued to the map (real-world size), so it never drifts
+        if (isStreet) {
+          // The street picture was bent along the real street and has exact map corners (north-west / south-east)
+          L.imageOverlay('buildings/bevrijdingslaan_geel.png',
+            [[51.0637711, 3.6953273], [51.0578489, 3.7064827]], { interactive: false }).addTo(map);
+          return;
+        }
+        item.marker = L.marker([p.lat, p.lng], { icon: drawingIcon(item), title: p.name, alt: p.name })
+          .bindPopup(popupHtml(p), POPUP_OPTIONS)
+          .addTo(map);
+        drawn.push(item);
+      };
+      img.onerror = () => makeDot(p).addTo(map); // No drawing file yet -> yellow dot
+      img.src = p.image;
+    });
+
+    map.on('zoomend', () => { // Resize the drawings after zooming
+      drawn.forEach(item => item.marker.setIcon(drawingIcon(item)));
+    });
+
+    // ------------------------------------------------------------------
+    // 5. HANDY TOOL: click the map -> coordinates are copied
+    // ------------------------------------------------------------------
+    map.on('click', e => {
+      if (location.hash !== '#edit') return; // only for mapmakers: open the page with #edit
+      const text = e.latlng.lat.toFixed(5) + ', ' + e.latlng.lng.toFixed(5);
+      document.getElementById('coords').textContent = text + '  (copied)';
+      if (navigator.clipboard) navigator.clipboard.writeText(text);
+    });
+  </script>
+<script src="layout.js"></script>
+<script src="editor.js"></script>
+  <script src="decor-data.js"></script> <!-- Where the little drawings are -->
+  <script src="decor.js"></script> <!-- People and trees; place them with #edit -->
+  <script src="ui.js"></script> <!-- Logo and the buttons Legend, Route, About -->
+  <script src="route.js"></script> <!-- Discover walk -->
+</body>
+</html>
